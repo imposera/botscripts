@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+
+import json
+import sys
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from astral import LocationInfo
+from astral.sun import sun
+
+# ========= CONFIG =========
+EVENT_FILE = Path.home() / "botlab/minical/events.json"
+TIMEZONE = "Australia/Melbourne"
+HOME_LAT = -36.52
+HOME_LON = 145.80
+# ==========================
+
+
+def usage():
+    print("""
+minical — Solar Day Briefing
+
+Usage:
+  minical          Show today view
+  minical today    Show today view
+  minical -h       Show this help
+  minical --help   Show this help
+
+Output:
+  📆 Date - 🌅 Civil Dawn ⏱ Time since dawn
+  📌 Events Today
+  🌇 Civil Dusk ⏳ Time until dusk
+""")
+
+
+def load_events():
+    if not EVENT_FILE.exists():
+        return []
+    with open(EVENT_FILE) as f:
+        return json.load(f).get("events", [])
+
+
+def resolve_event_time(event):
+    if not event.get("time_anchor"):
+        return None
+
+    tz = ZoneInfo(TIMEZONE)
+    event_date = datetime.fromisoformat(event["date"]).date()
+
+    loc = LocationInfo(latitude=event["lat"], longitude=event["lon"])
+    s = sun(loc.observer, date=event_date, tzinfo=tz)
+
+    if event["time_anchor"] == "CIVIL_DAWN":
+        base = s["dawn"]
+    elif event["time_anchor"] == "CIVIL_DUSK":
+        base = s["dusk"]
+    else:
+        return None
+
+    offset = timedelta(minutes=event.get("offset_minutes", 0))
+    return base + offset
+
+
+def show_today():
+    tz = ZoneInfo(TIMEZONE)
+    now = datetime.now(tz)
+    today = now.date()
+
+    events = load_events()
+    today_events = [e for e in events if e["date"] == today.isoformat()]
+
+    loc = LocationInfo(latitude=HOME_LAT, longitude=HOME_LON)
+    s = sun(loc.observer, date=today, tzinfo=tz)
+
+    dawn = s["dawn"]
+    dusk = s["dusk"]
+
+    # ---- Dawn Delta ----
+    delta_from_dawn = int((now - dawn).total_seconds() // 60)
+
+    if delta_from_dawn >= 0:
+        h = delta_from_dawn // 60
+        m = delta_from_dawn % 60
+        dawn_delta_str = f"+{h}h{m:02d}m"
+    else:
+        delta_from_dawn = abs(delta_from_dawn)
+        h = delta_from_dawn // 60
+        m = delta_from_dawn % 60
+        dawn_delta_str = f"-{h}h{m:02d}m"
+
+    print(f"📆 {today.isoformat()} - 🌅 {dawn.strftime('%H:%M')} ⏱ {dawn_delta_str}")
+    print()
+
+    # ---- Events ----
+    print("📌 Events Today")
+
+    if not today_events:
+        print("—")
+    else:
+        for e in today_events:
+            resolved = resolve_event_time(e)
+            if resolved:
+                print(f"- {resolved.strftime('%H:%M')} {e['title']}")
+            else:
+                print(f"- {e['title']}")
+
+            if e.get("objective"):
+                print(f"  🎯 {e['objective']}")
+
+    print()
+
+    # ---- Dusk Delta ----
+    delta_to_dusk = int((dusk - now).total_seconds() // 60)
+
+    if delta_to_dusk >= 0:
+        h = delta_to_dusk // 60
+        m = delta_to_dusk % 60
+        dusk_delta_str = f"{h}h{m:02d}m"
+    else:
+        delta_to_dusk = abs(delta_to_dusk)
+        h = delta_to_dusk // 60
+        m = delta_to_dusk % 60
+        dusk_delta_str = f"-{h}h{m:02d}m"
+
+    print(f"🌇 {dusk.strftime('%H:%M')} ⏳ {dusk_delta_str}")
+    print()
+
+
+def main():
+    if len(sys.argv) == 1:
+        show_today()
+        return
+
+    cmd = sys.argv[1]
+
+    if cmd in ("-h", "--help", "help"):
+        usage()
+    elif cmd == "today":
+        show_today()
+    else:
+        usage()
+
+
+if __name__ == "__main__":
+    main()
